@@ -1,0 +1,132 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: userId (auth.uid)
+    // Fields:
+    //   - uid: string (required)
+    //   - email: string (required)
+    //   - displayName: string
+    //   - photoURL: string
+    //   - role: string (seeker, recruiter, admin)
+    //   - createdAt: timestamp
+    //
+    // Collection: resumes
+    // Document ID: resumeId
+    // Fields:
+    //   - userId: string (required)
+    //   - templateId: string
+    //   - content: map (required)
+    //   - atsScore: number
+    //   - updatedAt: timestamp
+    //
+    // Collection: messages
+    // Document ID: messageId
+    // Fields:
+    //   - senderId: string (required)
+    //   - receiverId: string (required)
+    //   - subject: string (required)
+    //   - body: string (required)
+    //   - read: bool
+    //   - createdAt: timestamp
+    //
+    // Collection: jobs
+    // Document ID: jobId
+    // Fields:
+    //   - recruiterId: string (required)
+    //   - title: string (required)
+    //   - company: string (required)
+    //   - location: string (required)
+    //   - description: string (required)
+    //   - type: string (full-time, part-time, remote, contract)
+    //   - createdAt: timestamp
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+         (request.auth.token.email == "bordeabhijeet139@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.uid is string && data.uid == userId &&
+               data.email is string && isValidEmail(data.email) &&
+               data.role in ['seeker', 'recruiter', 'admin'];
+      }
+
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && (request.resource.data.role != 'admin' || isAdmin());
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == resource.data.role;
+    }
+
+    match /resumes/{resumeId} {
+      function isValidResume(data) {
+        return data.userId is string && data.content is map;
+      }
+
+      allow read: if isAuthenticated() && (request.auth.uid == resource.data.userId || isAdmin());
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.userId && isValidResume(request.resource.data);
+      allow update: if isAuthenticated() && request.auth.uid == resource.data.userId && isValidResume(request.resource.data) && request.resource.data.userId == resource.data.userId;
+      allow delete: if isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+
+    match /messages/{messageId} {
+      function isValidMessage(data) {
+        return data.senderId is string && data.receiverId is string && 
+               data.subject is string && data.subject.size() > 0 && data.subject.size() < 200 &&
+               data.body is string && data.body.size() > 0 && data.body.size() < 5000;
+      }
+
+      allow read: if isAuthenticated() && (request.auth.uid == resource.data.senderId || request.auth.uid == resource.data.receiverId || isAdmin());
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.senderId && isValidMessage(request.resource.data);
+      allow update: if isAuthenticated() && request.auth.uid == resource.data.receiverId && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+    }
+
+    match /jobs/{jobId} {
+      function isValidJob(data) {
+        return data.recruiterId is string && data.title is string && data.company is string && 
+               data.location is string && data.description is string;
+      }
+
+      allow read: if true; // Jobs are public
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.recruiterId && isValidJob(request.resource.data);
+      allow update: if isAuthenticated() && request.auth.uid == resource.data.recruiterId && isValidJob(request.resource.data);
+      allow delete: if isAuthenticated() && request.auth.uid == resource.data.recruiterId;
+    }
+  }
+}
